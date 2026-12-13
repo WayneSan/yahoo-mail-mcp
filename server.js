@@ -21,11 +21,27 @@ import dotenv from 'dotenv';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import crypto from 'crypto';
+import fsSync from 'fs';
 import { exec } from 'child_process';
 import {
     UNTRUSTED_NOTICE, sanitizeText, sanitizeField, visibleBody, truncate, wrapUntrusted
 } from './untrusted.js';
 import { runHooks, formatWarnings, resolveDraftAttachment, markDownloaded } from './safety.js';
+
+// TOTP secret: prefer a secret file (e.g. Render Secret File mounted at
+// /etc/secrets/auth-totp-secret) so the value never sits in an env var.
+// AUTH_TOTP_SECRET_FILE overrides the path; AUTH_TOTP_SECRET env var is
+// kept as a fallback for local testing.
+function loadTotpSecret() {
+    const file = process.env.AUTH_TOTP_SECRET_FILE || '/etc/secrets/auth-totp-secret';
+    try {
+        const value = fsSync.readFileSync(file, 'utf8').trim();
+        if (value) return value;
+    } catch { /* no secret file; fall through to env var */ }
+    return process.env.AUTH_TOTP_SECRET || '';
+}
+const TOTP_SECRET = loadTotpSecret();
+
 
 /**
  * Embedded images (signature logos, social icons, pictures in the body) are sent as attachments but
@@ -2425,16 +2441,16 @@ class YahooMailMCPServer {
             console.error('[Server] Refusing to start: AUTH_PASSWORD_HASH must be a hash from "npm run setup-login", not a plain password.');
             process.exit(1);
         }
-        const mfaEnabled = Boolean(process.env.AUTH_TOTP_SECRET);
+        const mfaEnabled = Boolean(TOTP_SECRET);
         if (mfaEnabled) {
             try {
-                if (base32Decode(process.env.AUTH_TOTP_SECRET).length < 10) throw new Error('too short');
+                if (base32Decode(TOTP_SECRET).length < 10) throw new Error('too short');
             } catch (err) {
                 console.error(`[Server] Refusing to start: AUTH_TOTP_SECRET is not a valid base32 secret (${err.message}).`);
                 process.exit(1);
             }
         } else if (loginConfigured) {
-            console.error('[Server] WARNING: AUTH_TOTP_SECRET is not set; sign-in uses a password only. Run "npm run setup-login" to add an authenticator code.');
+            console.error('[Server] WARNING: TOTP secret is not set (no /etc/secrets/auth-totp-secret file and no AUTH_TOTP_SECRET); sign-in uses a password only. Run "npm run setup-login" to add an authenticator code.');
         }
         const allowClientCredentials = process.env.ALLOW_CLIENT_CREDENTIALS === 'true';
 
@@ -2675,7 +2691,7 @@ class YahooMailMCPServer {
             } else {
                 const userOk = this.safeEqual(username, process.env.AUTH_USERNAME);
                 const passwordOk = verifyPassword(typeof req.body?.password === 'string' ? req.body.password : '', process.env.AUTH_PASSWORD_HASH);
-                const totpStep = mfaEnabled ? verifyTotp(process.env.AUTH_TOTP_SECRET, typeof req.body?.totp === 'string' ? req.body.totp : '') : 0;
+                const totpStep = mfaEnabled ? verifyTotp(TOTP_SECRET, typeof req.body?.totp === 'string' ? req.body.totp : '') : 0;
                 const totpOk = !mfaEnabled || (totpStep !== null && totpStep > this.lastTotpStep);
 
                 if (!userOk || !passwordOk || !totpOk) {
